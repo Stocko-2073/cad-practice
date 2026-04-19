@@ -1,1 +1,2 @@
-# cad-practice
+# Stocko's OpenSCAD+BOSL2 Practice Repo
+
