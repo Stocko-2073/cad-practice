@@ -42,9 +42,11 @@ intersection() {
 
         xflip_copy() {
             right((l+inset*2)/2) {
-                cuboid([inset+overlap,w+wall*2,wall+inset],anchor=BOT+RIGHT);
-                up(wall*2+inset+1.6) left(inset/2) 
-                    #screw_hole("M3",l=11,head="socket",atype="head",anchor=BOT,tolerance="tap");
+                difference() {
+                    cuboid([inset+overlap,w+wall*2,wall+inset],anchor=BOT+RIGHT);
+                    up(wall*2+inset+1.6) left(inset/2) 
+                        screw_hole("M3",l=11,head="socket",atype="head",anchor=BOT,tolerance="tap");
+                }
                 yflip_copy() back(w/2)
                 difference() {
                     cyl(r=inset,h=h,anchor=BOT);
