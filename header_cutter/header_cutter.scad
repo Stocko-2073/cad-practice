@@ -10,8 +10,19 @@ mesh_clearance = 0.08;
 housing_clearance = 0.25;
 long_band_thickness = 4;
 short_band_thickness = 2;
-feed_distance = 0;           // mm; Animate adds one pitch per cycle.
+feed_distance = 0;           // mm; Animate shows two feed cycles.
 show_header = true;
+
+/* [Magazine] */
+magazine_capacity = 20;      // Includes the header being fed.
+track_clearance = 0.25;
+track_wall = 2.5;
+track_floor = 3;
+base_thickness = 4;
+base_margin = 5;
+base_clearance = 4;          // Space below motor and wheel.
+show_track = true;
+show_stack = true;           // Hide for faster motion previews.
 
 /* [Motor] */
 show_motor = true;
@@ -197,40 +208,137 @@ module header_feeder(radius=12, pitch=2.54, pin_size=0.64,
     }
 }
 
-// Header flat at Z=0; wheel above. Motor body stays fixed while shaft turns.
+// Floor at Z=0; pin envelope Y=-8.64..3. Exit gate admits one 2.54 mm body.
+module header_track(pins=40, pitch=2.54, capacity=20, radius=12,
+                    clearance=0.25, wall=2.5, floor=3,
+                    short_thickness=2, housing_gap=0.25, motor_gap=8,
+                    base_thickness=4, base_margin=5, base_clearance=4,
+                    anchor="floor", spin=0, orient=UP) {
+    l = pins*pitch;
+    drive = (pins-1)*pitch/2+clearance;
+    r = header_feeder_pitch_radius(radius,pitch);
+    axis = 1.27-r;
+    left = -l/2-clearance-wall;
+    right = 1.5*l+wall;
+    front = -8.64-clearance-wall;
+    back = 3+clearance+wall;
+    top = capacity*2.54+wall;
+    slot = 2.54+clearance;
+    motor_y = short_thickness+housing_gap+motor_gap;
+    base_top = min(-floor,axis-max(21,r+1.143))-base_clearance;
+    bottom = base_top-base_thickness;
+    base_front = front-base_margin;
+    base_back = max(back,motor_y+23)+base_margin;
+    assert(capacity >= 1 && capacity == floor(capacity));
+    assert(clearance > 0 && clearance < 1.27 && wall > 0 && floor > 0);
+    assert(base_thickness > 0 && base_margin >= 0 && base_clearance > 0);
+    attachable(anchor, spin, orient,
+        size=[right-left+2*base_margin,base_back-base_front,top-bottom],
+        cp=[(left+right)/2,(base_front+base_back)/2,(bottom+top)/2],
+        anchors=[named_anchor("floor", [0,0,0], UP),
+                 named_anchor("base", [0,0,bottom], DOWN),
+                 named_anchor("exit", [l/2+clearance+wall,-1.27,1.27], RIGHT),
+                 named_anchor("motor-face", [drive,motor_y,axis], BACK)]) {
+        union() {
+            move([(left+right)/2,(base_front+base_back)/2,bottom])
+                cuboid([right-left+2*base_margin,base_back-base_front,base_thickness], anchor=BOT);
+            difference() {
+                union() {
+                    move([(left+right)/2,(front+back)/2,-floor/2])
+                        cuboid([right-left,back-front,floor]);
+                    for (y=[front+wall/2,back-wall/2])
+                        move([(left+right)/2,y,base_top])
+                            cuboid([right-left,wall,-base_top], anchor=BOT);
+                }
+                move([drive,(front+back)/2,base_top-ep])
+                    cuboid([2*(r+1.143+clearance),back-front+2*ep,-base_top+2*ep], anchor=BOT);
+            }
+            for (y=[front+wall/2,back-wall/2]) {
+                move([(left+right)/2,y,0]) cuboid([right-left,wall,slot], anchor=BOT);
+                move([0,y,0]) xcopies(l+2*clearance-8, n=2)
+                    cuboid([8,wall,top], anchor=BOT);
+                move([0,y,top-wall]) cuboid([l+2*clearance,wall,wall], anchor=BOT);
+            }
+            move([left+wall/2,(front+back)/2,0])
+                cuboid([wall,back-front,top], anchor=BOT);
+            move([l/2+clearance+wall/2,(front+back)/2,slot])
+                cuboid([wall,back-front,top-slot], anchor=BOT);
+            // Motor plate: 31 mm M3 pattern and clearance for the 22 mm boss.
+            difference() {
+                move([drive,motor_y-floor/2,base_top])
+                    cuboid([42,floor,max(axis+21,slot)-base_top], anchor=BOT);
+                move([drive,motor_y-floor/2,axis]) xrot(90) {
+                    cyl(d=22.5, h=floor+0.02);
+                    grid_copies(31, n=[2,2]) cyl(d=3.4, h=floor+0.02, $fn=32);
+                }
+            }
+            if (motor_y-floor > back)
+                move([drive,(back+motor_y-floor)/2,0])
+                    cuboid([42,motor_y-floor-back+0.02,slot], anchor=BOT);
+        }
+        children();
+    }
+}
+
+// Base rests at Z=0. Stack registers against the gate; drop is a discrete preview step.
 module header_feeder_assembly(radius=12, travel=0, pins=40, pitch=2.54,
                               shaft_d=5, shaft_flat=0.5, shaft_clearance=0.10,
                               clearance=0.08, housing_gap=0.25,
                               long_thickness=4, short_thickness=2,
                               show_header=true, show_motor=true,
-                              motor_shaft_length=22, motor_flat_length=24, motor_gap=8) {
+                              motor_shaft_length=22, motor_flat_length=24, motor_gap=8,
+                              capacity=20, show_stack=true, show_track=true,
+                              track_clearance=0.25, track_wall=2.5, track_floor=3,
+                              base_thickness=4, base_margin=5, base_clearance=4) {
     r = header_feeder_pitch_radius(radius,pitch);
+    l = pins*pitch;
+    fed = floor(travel/l);
+    remaining = max(0,capacity-fed);
+    advance = posmod(travel,l);
     wheel = short_thickness+2.54+2*housing_gap+long_thickness;
-    angle = travel/r*180/PI;
+    angle = 180-travel/r*180/PI;
+    assert(travel >= 0 && pins >= 16, "Track needs a long strip and forward travel");
     assert(long_thickness+housing_gap < 5.9 && short_thickness+housing_gap < 2.8);
     if (show_motor) {
         assert(motor_gap > 2 && motor_flat_length >= motor_shaft_length, "Collar needs full D-flat");
         assert(motor_gap+wheel <= 2+motor_shaft_length, "Shaft too short");
     }
-    up(1.27) xrot(90) {
-        if (show_header) right(travel-(pins%2 == 0 ? pitch/2 : 0))
-            pin_header(pins=pins, pitch=pitch, anchor="pcb");
-        back(r) color_this([0.25,0.55,0.78])
-            header_feeder(radius=radius, pitch=pitch, shaft_d=shaft_d,
-                          shaft_flat=shaft_flat, shaft_clearance=shaft_clearance,
-                          collar_length=motor_gap-2, clearance=clearance,
-                          housing_clearance=housing_gap, long_thickness=long_thickness,
-                          short_thickness=short_thickness, anchor="pcb", spin=angle)
-                if (show_motor) position("motor-contact") zrot(-angle)
-                    nema17_pancake(shaft_length=motor_shaft_length, shaft_d=shaft_d,
-                                  flat_depth=shaft_flat, flat_length=motor_flat_length,
-                                  shaft_angle=angle, anchor="boss-top");
+    up(max(track_floor,r+max(21,r+1.143)-1.27)+base_clearance+base_thickness) {
+        if (show_track) color_this([0.62,0.65,0.68])
+            header_track(pins=pins, pitch=pitch, capacity=capacity, radius=radius,
+                         clearance=track_clearance, wall=track_wall, floor=track_floor,
+                         short_thickness=short_thickness, housing_gap=housing_gap, motor_gap=motor_gap,
+                         base_thickness=base_thickness, base_margin=base_margin, base_clearance=base_clearance);
+        if (show_header) {
+            if (remaining > 0) move([advance+track_clearance,0,1.27]) xrot(90)
+                pin_header(pins=pins, pitch=pitch, anchor="pcb");
+            if (show_stack && remaining > 1) move([track_clearance,0,1.27]) zcopies(2.54, n=remaining-1, sp=[0,0,2.54])
+                xrot(90) pin_header(pins=pins, pitch=pitch, anchor="pcb");
+            if (fed > 0 && fed <= capacity) move([advance+l+track_clearance,0,1.27]) xrot(90)
+                pin_header(pins=pins, pitch=pitch, anchor="pcb");
+        }
+        up(1.27) xrot(90) {
+            move([(pins-1)*pitch/2+track_clearance,-r,0]) color_this([0.25,0.55,0.78])
+                header_feeder(radius=radius, pitch=pitch, shaft_d=shaft_d,
+                              shaft_flat=shaft_flat, shaft_clearance=shaft_clearance,
+                              collar_length=motor_gap-2, clearance=clearance,
+                              housing_clearance=housing_gap, long_thickness=long_thickness,
+                              short_thickness=short_thickness, anchor="pcb", spin=angle)
+                    // Connector faces upstream (-X); compensate to preserve D-shaft phase.
+                    if (show_motor) position("motor-contact") zrot(-angle-90)
+                        nema17_pancake(shaft_length=motor_shaft_length, shaft_d=shaft_d,
+                                      flat_depth=shaft_flat, flat_length=motor_flat_length,
+                                      shaft_angle=angle+90, anchor="boss-top");
+        }
     }
 }
 
-header_feeder_assembly(radius=gear_radius, travel=feed_distance+$t*2.54,
+header_feeder_assembly(radius=gear_radius, travel=feed_distance+$t*2*101.6,
     shaft_d=shaft_diameter, shaft_flat=shaft_flat_depth, shaft_clearance=shaft_fit_clearance,
     clearance=mesh_clearance, housing_gap=housing_clearance,
     long_thickness=long_band_thickness, short_thickness=short_band_thickness,
     show_header=show_header, show_motor=show_motor, motor_shaft_length=motor_shaft_length,
-    motor_flat_length=motor_flat_length, motor_gap=motor_wheel_gap);
+    motor_flat_length=motor_flat_length, motor_gap=motor_wheel_gap,
+    capacity=magazine_capacity, show_stack=show_stack, show_track=show_track,
+    track_clearance=track_clearance, track_wall=track_wall, track_floor=track_floor,
+    base_thickness=base_thickness, base_margin=base_margin, base_clearance=base_clearance);
